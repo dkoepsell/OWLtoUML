@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import math
 import subprocess
+import time
 from dataclasses import dataclass, field
 
 from .model import HIERARCHY_KINDS, UModel
@@ -144,15 +145,26 @@ def wrap_ranks(pos: dict[str, tuple], max_width: int,
     return edges
 
 
+class _OutOfTime(Exception):
+    """fit()'s time budget is spent."""
+
+
 def fit(m: UModel, render_text, dot_bin: str, env, target: float,
-        max_rank_width: int = 12, band: tuple = BAND) -> tuple[LayoutOptions, dict]:
+        max_rank_width: int = 12, band: tuple = BAND,
+        budget: float | None = None) -> tuple[LayoutOptions, dict]:
     """Choose layout options for ``target`` width/height.
 
     ``render_text(opts) -> str`` produces the DOT for a set of options.
+    ``budget``: seconds the search may spend. Every attempt is a full `dot`
+    run, slow on large ontologies; once the budget is spent the best layout
+    measured so far is kept (the first attempt always runs).
     """
     tried = []
+    deadline = time.monotonic() + budget if budget else None
 
     def attempt(opts: LayoutOptions, steps: list[str]):
+        if tried and deadline and time.monotonic() > deadline:
+            raise _OutOfTime
         w, h, pos = plain_layout(dot_bin, env, render_text(opts))
         ratio = w / h if h else 1.0
         tried.append((opts, list(steps), ratio))
@@ -161,32 +173,35 @@ def fit(m: UModel, render_text, dot_bin: str, env, target: float,
     opts, steps = LayoutOptions(), []
     ratio, pos = attempt(opts, steps)
     start = ratio
-    if not _ok(ratio, target, band) and ratio > target:
-        ids = {cid: f"n{i}" for i, cid in enumerate(m.classes)}
-        width = max_rank_width
-        while not _ok(ratio, target, band) and ratio > target and width >= 2:
-            trees = sibling_trees(m, ids, width)
-            if trees:
-                opts = LayoutOptions(trees=trees)
-                steps = [f"sibling rows of {width}"]
-                ratio, pos = attempt(opts, steps)
-            width = width - 1 if width <= 4 else int(width * 0.7)
-        # Wrapping moves classes off their hierarchy level, so it is used
-        # sparingly: never below MIN_WRAP classes per row.
-        width = max_rank_width
-        while not _ok(ratio, target, band) and ratio > target and width >= MIN_WRAP:
-            extra = wrap_ranks(pos, width, frozenset(
-                f"n{i}" for i, c in enumerate(m.classes) if c in set(m.render.get("fixed") or ())))
-            if extra:
-                opts = LayoutOptions(trees=opts.trees, invisible=opts.invisible + extra)
-                steps = steps + [f"wrapped ranks wider than {width}"]
-                ratio, pos = attempt(opts, steps)
-            width = MIN_WRAP if width > MIN_WRAP and int(width * 0.7) < MIN_WRAP \
-                else int(width * 0.7)
-    if ratio < 0.5:
-        # far too tall: a sideways layout. Never for a wide one -- class
-        # hierarchies read top-down, and wrapping has already done its best.
-        attempt(LayoutOptions(rankdir="RL"), ["laid out sideways"])
+    try:
+        if not _ok(ratio, target, band) and ratio > target:
+            ids = {cid: f"n{i}" for i, cid in enumerate(m.classes)}
+            width = max_rank_width
+            while not _ok(ratio, target, band) and ratio > target and width >= 2:
+                trees = sibling_trees(m, ids, width)
+                if trees:
+                    opts = LayoutOptions(trees=trees)
+                    steps = [f"sibling rows of {width}"]
+                    ratio, pos = attempt(opts, steps)
+                width = width - 1 if width <= 4 else int(width * 0.7)
+            # Wrapping moves classes off their hierarchy level, so it is used
+            # sparingly: never below MIN_WRAP classes per row.
+            width = max_rank_width
+            while not _ok(ratio, target, band) and ratio > target and width >= MIN_WRAP:
+                extra = wrap_ranks(pos, width, frozenset(
+                    f"n{i}" for i, c in enumerate(m.classes) if c in set(m.render.get("fixed") or ())))
+                if extra:
+                    opts = LayoutOptions(trees=opts.trees, invisible=opts.invisible + extra)
+                    steps = steps + [f"wrapped ranks wider than {width}"]
+                    ratio, pos = attempt(opts, steps)
+                width = MIN_WRAP if width > MIN_WRAP and int(width * 0.7) < MIN_WRAP \
+                    else int(width * 0.7)
+        if ratio < 0.5:
+            # far too tall: a sideways layout. Never for a wide one -- class
+            # hierarchies read top-down, and wrapping has already done its best.
+            attempt(LayoutOptions(rankdir="RL"), ["laid out sideways"])
+    except _OutOfTime:
+        pass
     # The first acceptable layout is the least changed one; otherwise the
     # closest to the target.
     good = [t for t in tried if _ok(t[2], target, band)]

@@ -6,6 +6,7 @@ Graphviz HTML-like table labels.
 """
 from __future__ import annotations
 
+import os
 import subprocess
 from html import escape as _h
 from pathlib import Path
@@ -180,16 +181,35 @@ def _node(nid: str, cid: str, c: UClass, color: str, gcls: str, defcls: str,
 # becomes slow and unreliable on large, dense graphs.
 _SPLINE_LIMIT = 300
 
-# Above this many classes the hierarchical `dot` engine becomes prohibitively
-# slow (super-linear), so we switch to `sfdp` (scalable force-directed).
-_SFDP_LIMIT = 500
+# Every diagram is laid out in layers with `dot`: a class hierarchy reads
+# top-down, and a force-directed engine (sfdp) turns any ontology with a
+# high-degree class into a radial starburst. There is no force fallback.
+#
+# Above this many classes `dot` runs with cheaper crossing minimization and
+# network-simplex limits (_FAST_ATTRS): a few more crossings, several times
+# faster. Override with OWL2UML_FAST_LIMIT.
+_FAST_LIMIT = int(os.environ.get("OWL2UML_FAST_LIMIT", 300))
+_FAST_ATTRS = "nslimit=2, nslimit1=2, mclimit=0.3, searchsize=30, remincross=false"
+# The last resort for a graph the fast settings still cannot place in time:
+# layering with crossing minimization all but off. Still layered.
+_ROUGH_ATTRS = ["-Gnslimit=0.5", "-Gnslimit1=0.5", "-Gmclimit=0.01",
+                "-Gsearchsize=10", "-Gremincross=false"]
 
-# Hard cap on how long `dot` may run before we fall back to `sfdp`.
-_DOT_TIMEOUT_S = 45
+# How long one `dot` pass may run before the next, cheaper layered pass is
+# tried. The web app's gunicorn workers time out at 120 s, so the passes
+# together must stay well under that. Override with OWL2UML_DOT_TIMEOUT.
+_DOT_TIMEOUT_S = float(os.environ.get("OWL2UML_DOT_TIMEOUT", 45))
+# Seconds the aspect-ratio search (aspect.fit) may spend trying layouts
+# before keeping the best so far. Override with OWL2UML_FIT_BUDGET.
+_FIT_BUDGET_S = float(os.environ.get("OWL2UML_FIT_BUDGET", 30))
 
 
 def _engine_for(m: UModel) -> str:
-    return "sfdp" if len(m.classes) > _SFDP_LIMIT else "dot"
+    return "dot"
+
+
+def _fast(m: UModel) -> bool:
+    return len(m.classes) > _FAST_LIMIT
 
 
 
@@ -267,12 +287,11 @@ def to_dot(m: UModel, legend: bool = True, xlabels: bool = False,
 
     # Curved splines look best for small diagrams; straight lines scale.
     splines = "true" if len(m.classes) <= _SPLINE_LIMIT else "line"
-    # sfdp ignores rankdir/ranksep; overlap removal keeps boxes from stacking.
-    big = len(m.classes) > _SFDP_LIMIT
-    overlap = '  graph [overlap="prune", sep="+8"];\n' if big else ""
+    # Large diagrams: cheaper (still layered) crossing minimization.
+    fast = f"  graph [{_FAST_ATTRS}];\n" if _fast(m) else ""
     lines = [
         "digraph G {",
-        overlap +
+        fast +
         f'  graph [rankdir={layout.rankdir if layout else "BT"}, bgcolor="{BACKGROUND}", '
         f"splines={splines}, nodesep={layout.nodesep if layout else NODESEP}, "
         f"ranksep={layout.ranksep if layout else RANKSEP}, pad=0.3];",
@@ -391,10 +410,11 @@ def to_dot(m: UModel, legend: bool = True, xlabels: bool = False,
 
 
 def _run_engine(dot: str, engine: str, src: bytes, env: dict | None,
-                timeout: float | None) -> subprocess.CompletedProcess:
-    # `dot` is the binary; -K selects the actual layout engine (dot/sfdp/...).
+                timeout: float | None,
+                extra: list[str] | None = None) -> subprocess.CompletedProcess:
+    # `dot` is the binary; -K selects the layout engine (always `dot`).
     return subprocess.run(
-        [dot, f"-K{engine}", "-Tsvg"],
+        [dot, f"-K{engine}", *(extra or []), "-Tsvg"],
         input=src, capture_output=True, env=env, timeout=timeout,
     )
 
@@ -437,7 +457,8 @@ def render_dot_svg(m: UModel, legend: bool = True, compact_labels: str = "auto",
         try:
             layout, m.layout_report = fit(m, lambda o: twopass.skeleton(text(o)), dot, env,
                                           aspect, max_rank_width,
-                                          SCREEN_BAND if screen and not for_print else BAND)
+                                          SCREEN_BAND if screen and not for_print else BAND,
+                                          budget=_FIT_BUDGET_S)
         except subprocess.TimeoutExpired:
             layout = None
     src = text(layout).encode("utf-8")
@@ -462,13 +483,14 @@ def render_dot_svg(m: UModel, legend: bool = True, compact_labels: str = "auto",
     proc = None
     if "<svg" not in out:
         try:
-            timeout = _DOT_TIMEOUT_S if engine == "dot" else None
-            proc = _run_engine(dot, engine, src, env, timeout)
+            proc = _run_engine(dot, engine, src, env, _DOT_TIMEOUT_S)
         except subprocess.TimeoutExpired:
-            # `dot` is too slow for this graph; fall back to the scalable engine.
-            proc = _run_engine(dot, "sfdp", src, env, None)
+            # `dot` is too slow for this graph at normal quality: lay it out
+            # again in layers with crossing minimization all but off. Never
+            # a force-directed engine, which draws hierarchies radially.
+            proc = _run_engine(dot, engine, src, env, None, extra=_ROUGH_ATTRS)
         out = proc.stdout.decode("utf-8")
-        m.drawing["args"] = [a for a in proc.args if a.startswith("-K")]
+        m.drawing["args"] = [a for a in proc.args if a.startswith(("-K", "-G"))]
     # On large/dense graphs the engine may emit recoverable warnings (e.g.
     # "trouble in init_rank") and exit non-zero while still producing a valid
     # SVG. Accept the output whenever it actually contains an <svg> element.

@@ -45,17 +45,17 @@ layered-drawing framework, which is also what Graphviz `dot` implements.
   Drawing: Algorithms for the Visualization of Graphs.* Prentice Hall. —
   Standard reference; describes longest-path layering directly.
 
-## 3. Scalable force-directed fallback (`sfdp`, in `src/owl2uml/dot.py`)
+## 3. Large ontologies: layered at any size (`src/owl2uml/dot.py`)
 
-Above ~500 classes the renderer switches from `dot` to `sfdp`, a multilevel
-force-directed engine.
-
-- **Hu, Y. (2005).** "Efficient, high-quality force-directed graph drawing."
-  *The Mathematica Journal*, 10(1), 37–71. — The multilevel algorithm `sfdp`
-  is based on.
-- **Fruchterman, T. M. J., & Reingold, E. M. (1991).** "Graph drawing by
-  force-directed placement." *Software: Practice and Experience*, 21(11),
-  1129–1164.
+Every diagram is laid out in layers by `dot`, however large. Above
+`OWL2UML_FAST_LIMIT` classes (default 300) `dot` runs with limited crossing
+minimization and network simplex (`nslimit`, `mclimit`, `searchsize`,
+`remincross=false`). If a pass exceeds `OWL2UML_DOT_TIMEOUT` seconds (default
+45), the diagram is laid out again in layers with crossing minimization
+nearly off. The aspect-ratio search stops after `OWL2UML_FIT_BUDGET` seconds
+(default 30) and keeps its best layout so far. There is no force-directed
+(`sfdp`) fallback: it draws any class with many subclasses as a radial
+starburst.
 
 ## Tooling
 

@@ -293,19 +293,17 @@
         Graphs.</em> Prentice Hall.</li>
     </ul>
 
-    <h2>3. Scalable force-directed fallback (<code>sfdp</code>)</h2>
+    <h2>3. Large ontologies: layered at any size</h2>
     <p>
-      Above ~500 classes the renderer switches from <code>dot</code> to
-      <code>sfdp</code>, a multilevel force-directed engine.
+      Every diagram is laid out in layers by <code>dot</code>, however large.
+      Above ~300 classes the renderer limits <code>dot</code>'s
+      crossing-minimization and network-simplex passes, trading a few extra
+      line crossings for speed. If <code>dot</code> still runs out of time,
+      the diagram is laid out again, still in layers, with crossing
+      minimization nearly off. Force-directed engines are never used: they
+      draw a class with many subclasses as a radial starburst.
     </p>
     <ul>
-      <li><strong>Hu, Y. (2005).</strong> "Efficient, high-quality
-        force-directed graph drawing." <em>The Mathematica Journal</em>, 10(1),
-        37–71. <span class="cite-role">— The multilevel algorithm
-        <code>sfdp</code> is based on.</span></li>
-      <li><strong>Fruchterman, T. M. J., &amp; Reingold, E. M. (1991).</strong>
-        "Graph drawing by force-directed placement." <em>Software: Practice and
-        Experience</em>, 21(11), 1129–1164.</li>
       <li><strong>Ellson, J., Gansner, E., Koutsofios, L., North, S. C., &amp;
         Woodhull, G. (2002).</strong> "Graphviz — Open Source Graph Drawing
         Tools." <em>Graph Drawing (GD 2001)</em>, LNCS 2265, 483–484. Springer.</li>
